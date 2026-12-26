@@ -1,0 +1,68 @@
+name: Render Manim Video
+
+on:
+  push:
+    paths:
+      - 'render.py'
+  workflow_dispatch:
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install System Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libcairo2-dev libpango1.0-dev pkg-config ffmpeg texlive texlive-latex-extra texlive-latex-recommended dvisvgm
+
+      - name: Install Manim and Edge-TTS
+        run: pip install -q manim edge-tts
+
+      - name: Run render.py
+        run: |
+          mkdir -p _shim/google/colab
+          cat << 'EOF' > _shim/google/colab/files.py
+          import os
+          def download(path):
+              print(f"Video ready for upload: {os.path.abspath(str(path))}", flush=True)
+          EOF
+          touch _shim/google/__init__.py _shim/google/colab/__init__.py
+          python3 - << 'EOF'
+          import os
+          raw = open("render.py", "r", encoding="utf-8").read()
+          out = []
+          for line in raw.splitlines():
+              s = line.lstrip()
+              if s.startswith(("!manim", "!ffmpeg", "!tail", "!pip", "!sudo", "!ls", "!rm")):
+                  indent = line[:len(line) - len(s)]
+                  out.append(f"{indent}os.system({repr(s[1:])})")
+              else:
+                  out.append(line)
+          open("_run_job.py", "w", encoding="utf-8").write("import os\n" + "\n".join(out) + "\n")
+          EOF
+          PYTHONPATH="_shim:$PYTHONPATH" python3 -u _run_job.py
+
+      - name: Collect MP4 and Logs
+        if: always()
+        run: |
+          mkdir -p /tmp/output_videos
+          find . -name "*.mp4" ! -path "*/partial_movie_files/*" -exec cp {} /tmp/output_videos/ \;
+          find . -maxdepth 2 -name "log*.txt" -exec cp {} /tmp/output_videos/ \;
+          mv /tmp/output_videos ./output_videos
+          ls -lh output_videos/
+
+      - name: Upload Video
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rendered-manim-video
+          path: output_videos/
+          if-no-files-found: warn
